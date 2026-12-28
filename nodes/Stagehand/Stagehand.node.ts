@@ -193,7 +193,7 @@ export class Stagehand implements INodeType {
 					{
 						name: 'Run Script',
 						value: 'runScript',
-						description: 'Run trusted JavaScript with n8n process privileges',
+						description: 'Run a script with multiple browser and Stagehand operations',
 						action: 'Run a trusted script on the page',
 					},
 				],
@@ -224,7 +224,7 @@ export class Stagehand implements INodeType {
 				typeOptions: { editor: 'jsEditor', rows: 12 },
 				default: 'return await page.title();',
 				description:
-					'Trusted JavaScript with the same n8n process privileges; not isolated from host APIs',
+					'Warning: arbitrary JavaScript runs with the n8n process privileges. Use only scripts from trusted workflow authors.',
 				required: true,
 				displayOptions: { show: { operation: ['runScript'] } },
 			},
@@ -569,6 +569,15 @@ export class Stagehand implements INodeType {
 							signal: this.getExecutionCancelSignal(),
 							page,
 							stagehand,
+							input: items[i].json,
+							onLog: (level, args) => {
+								if (!logMessages) return;
+								messages.push({
+									level,
+									message: args.map((value) => String(value)).join(' '),
+									data: args,
+								});
+							},
 							jsonSchemaToZod: jsonSchemaToZod as (schema: never) => string,
 							z,
 						});
@@ -594,9 +603,7 @@ export class Stagehand implements INodeType {
 				});
 			} finally {
 				try {
-					// For Run Script, disconnect applies Stagehand's bounded cleanup path in
-					// case a brokered browser operation outlives the worker deadline.
-					if (stagehand && operation !== 'runScript') await stagehand.close();
+					if (stagehand) await stagehand.close();
 				} finally {
 					await browser.disconnect();
 				}

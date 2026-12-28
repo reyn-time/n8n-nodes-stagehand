@@ -5,14 +5,23 @@ import { z } from 'zod-v4';
 const { instances, stagehandCreate, browserConnect, browserDisconnect } = vi.hoisted(() => {
 	const instances = [];
 	const browserDisconnect = vi.fn();
-	const page = {};
+	const page = {
+		goto: vi.fn(async (url) => ({
+			url: () => url,
+			status: () => 200,
+			statusText: () => 'OK',
+			ok: () => true,
+		})),
+		title: vi.fn(async () => 'Page title'),
+	};
 	const browser = {
 		context: { activePage: vi.fn(async () => page) },
 		disconnect: browserDisconnect,
 	};
 	const browserConnect = vi.fn(async () => browser);
 	const stagehandCreate = vi.fn(async (options) => {
-		instances.push({ options });
+		const close = vi.fn();
+		instances.push({ options, close });
 		const generateStructured = async (name, schema, text) => {
 			const output = await options.model.generate({
 				messages: [{ role: 'user', content: [{ type: 'text', text }] }],
@@ -54,7 +63,7 @@ const { instances, stagehandCreate, browserConnect, browserDisconnect } = vi.hoi
 				);
 				return { data: result };
 			},
-			close: vi.fn(),
+			close,
 		};
 	});
 	return { instances, stagehandCreate, browserConnect, browserDisconnect };
@@ -98,10 +107,11 @@ function executionContext(operation, model, options = {}) {
 		...options,
 	};
 	return {
-		getInputData: () => [{ json: {} }],
+		getInputData: () => options.items ?? [{ json: options.input ?? {} }],
 		getInputConnectionData: async () => model,
 		getNodeParameter: (name, _index, fallback) => parameters[name] ?? fallback,
 		getNode: () => ({ name: 'Stagehand' }),
+		getExecutionCancelSignal: () => undefined,
 	};
 }
 
@@ -208,5 +218,66 @@ describe('Stagehand connected Chat Model', () => {
 			outputFormat: 'text',
 			content: [{ type: 'tool_use', id: 'call-1', name: 'click', input: { element: 2 } }],
 		});
+	});
+
+	it('runs multiple asynchronous browser and Stagehand calls with item data and logging in one script', async () => {
+		const connected = chatModel({ instruction: 'click continue' });
+		const context = executionContext('runScript', connected.model, {
+			script: `
+				const titles = [];
+				for (let index = 0; index < input.steps; index++) {
+					await page.goto('https://example.com/' + index);
+					titles.push(await page.title());
+					await stagehand.act('continue');
+				}
+				logger.info('finished', input.label);
+				return { titles, label: input.label, processType: typeof process };
+			`,
+			input: { steps: 2, label: 'quoted source: `; process.exit()`' },
+		});
+		const result = await Stagehand.prototype.execute.call(context);
+
+		expect(result[0][0].error?.message).toBeUndefined();
+		expect(result[0][0].json.result).toEqual({
+			titles: ['Page title', 'Page title'],
+			label: 'quoted source: `; process.exit()`',
+			processType: 'object',
+		});
+		expect(stagehandCreate).toHaveBeenCalledOnce();
+		expect(connected.structuredInvoke).toHaveBeenCalledTimes(2);
+		expect(result[0][0].json.messages).toContainEqual({
+			level: 'info',
+			message: 'finished quoted source: `; process.exit()`',
+			data: ['finished', 'quoted source: `; process.exit()`'],
+		});
+		expect(instances[0].close).toHaveBeenCalledOnce();
+		expect(browserDisconnect).toHaveBeenCalledOnce();
+	});
+
+	it('returns an informative script error and closes Stagehand and the CDP connection', async () => {
+		const connected = chatModel({});
+		const result = await Stagehand.prototype.execute.call(
+			executionContext('runScript', connected.model, {
+				script: "throw new Error('script exploded')",
+			}),
+		);
+
+		expect(result[0][0].error.message).toContain('script exploded');
+		expect(instances[0].close).toHaveBeenCalledOnce();
+		expect(browserDisconnect).toHaveBeenCalledOnce();
+	});
+
+	it('times out a non-yielding script and releases the browser session', async () => {
+		const connected = chatModel({});
+		const result = await Stagehand.prototype.execute.call(
+			executionContext('runScript', connected.model, {
+				script: 'while (true) {}',
+				timeoutMs: 100,
+			}),
+		);
+
+		expect(result[0][0].error.message).toContain('timed out after 100 ms');
+		expect(instances[0].close).toHaveBeenCalledOnce();
+		expect(browserDisconnect).toHaveBeenCalledOnce();
 	});
 });

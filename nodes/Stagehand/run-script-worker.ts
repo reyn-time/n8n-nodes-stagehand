@@ -23,11 +23,12 @@ function rpc(method, ...args) {
 const locator = (selector) => new Proxy({}, { get: (_, method) => (...args) => rpc('page.locator', selector, String(method), ...args) });
 const page = new Proxy({}, { get: (_, method) => method === 'locator' ? locator : (...args) => rpc('page.' + String(method), ...args) });
 const stagehand = new Proxy({}, { get: (_, method) => (...args) => rpc('stagehand.' + String(method), ...args) });
+const logger = new Proxy({}, { get: (_, level) => (...args) => rpc('logger.' + String(level), ...args) });
 (async () => {
   try {
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-    const script = new AsyncFunction('page', 'stagehand', workerData.source);
-    const result = await script(page, stagehand);
+    const script = new AsyncFunction('page', 'stagehand', 'input', 'logger', workerData.source);
+    const result = await script(page, stagehand, workerData.input, logger);
     const serialized = result === undefined ? 'null' : JSON.stringify(result);
     if (serialized === undefined) throw new Error('Run Script result is not JSON serializable');
     parentPort.postMessage({ type: 'result', serialized });
@@ -50,13 +51,18 @@ export async function runScriptInWorker(options: {
 	signal?: AbortSignal;
 	page: any;
 	stagehand: any;
+	input: unknown;
+	onLog: (level: string, args: unknown[]) => void;
 	jsonSchemaToZod: (schema: never) => string;
 	z: any;
 }): Promise<unknown> {
-	const { source, timeoutMs, signal, page, stagehand, jsonSchemaToZod, z } = options;
+	const { source, timeoutMs, signal, page, stagehand, input, onLog, jsonSchemaToZod, z } = options;
 	if (signal?.aborted) throw new Error('Run Script was cancelled');
 	return await new Promise((resolve, reject) => {
-		const worker = new Worker(workerSource, { eval: true, workerData: { source } });
+		const worker = new Worker(workerSource, {
+			eval: true,
+			workerData: { source, input: toJsonValue(input) },
+		});
 		const inFlightBrokerCalls = new Set<Promise<void>>();
 		let settled = false;
 		const finish = (error?: Error, value?: unknown) => {
@@ -178,6 +184,12 @@ export async function runScriptInWorker(options: {
 							} else {
 								value = await stagehand[method](args[0], { page });
 							}
+						} else if (message.method.startsWith('logger.')) {
+							const level = message.method.slice(7);
+							if (!['log', 'info', 'warn', 'error', 'debug'].includes(level))
+								throw new Error(`Unsupported logger method: ${level}`);
+							onLog(level, args);
+							value = null;
 						} else throw new Error(`Unsupported broker method: ${message.method}`);
 						response = { id: message.id, value: toJsonValue(value) };
 					} catch (error) {

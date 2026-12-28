@@ -8,7 +8,7 @@ Run Script is for fully trusted workflow authors. The worker is a lifecycle and 
 
 ## Inputs
 
-- **Script**: JavaScript with top-level `await` and `return`. The script receives `page` and `stagehand`.
+- **Script**: JavaScript with top-level `await` and `return`. The script receives `page`, `stagehand`, the current item's JSON as `input`, and `logger` with `log`, `info`, `warn`, `error`, and `debug` methods. Multiple browser and Stagehand calls can run in one script against the same page and Stagehand instance.
 - **Script Timeout (ms)**: wall-clock deadline from 100 to 600000 ms; defaults to 30000 ms.
 
 ## Browser API
@@ -20,6 +20,8 @@ The broker keeps the live page and Stagehand instance in the parent n8n executio
 `page.locator(selector)` supports `click(options?)`, `hover(options?)`, `fill(value, options?)`, `count()`, `isChecked()`, `inputValue()`, `isVisible()`, `innerText()`, `innerHtml()`, `textContent()`, `type(value, options?)`, and `selectOption(value, options?)`. These return the Stagehand Locator result: action methods return `undefined`, `count()` returns a number, `isChecked()` and `isVisible()` return booleans, text/value methods return strings (or `null` for `textContent()`), and `selectOption()` returns a string array.
 
 `stagehand` supports `act(instruction)`, `observe(instruction?)`, and `extract(instruction, jsonSchema)`. `act()` returns Stagehand's `{ data, metadata }` result, where `data` contains `success`, `message`, `actionDescription`, and `actions`. `observe()` returns `{ data, metadata }`, where `data` is an array of observed actions with `selector`, `description`, and optional method and arguments. `extract()` takes a JSON Schema object and returns only Stagehand's extracted `.data` value.
+
+`logger` calls are included in the node's `messages` output when **Log Messages** is enabled. The item data is transferred to the script as structured worker data; it is not inserted into the script source.
 
 Example:
 
@@ -36,4 +38,4 @@ The final result and broker responses must be JSON serializable. An `undefined` 
 
 Script exceptions, worker errors, invalid results, timeout, and n8n execution cancellation fail the operation. The node terminates the script worker and ignores later worker messages. On timeout or cancellation, already brokered calls may finish during a cleanup grace period of up to 10 seconds before the owning Stagehand node disconnects. They may still change the page after the script has failed. The node does not close the persistent remote browser when the worker ends; its normal Stagehand and CDP cleanup remains responsible for dropping the connection.
 
-Terminating the worker does not roll back browser actions already sent through the broker. A call already in flight can finish and change the page after the script has timed out or been cancelled. Use a browser session where those side effects are acceptable.
+The node closes the Stagehand instance and detaches its CDP connection after the script completes. It does not close the persistent remote browser. Terminating the worker does not roll back browser actions already sent through the broker. A call already in flight can finish and change the page after the script has timed out or been cancelled. Use a browser session where those side effects are acceptable.
