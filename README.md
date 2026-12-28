@@ -8,7 +8,9 @@ Install `@dndr/n8n-nodes-stagehand` in your n8n community nodes environment, the
 
 Stagehand 4.4 requires Node.js 22.18 or newer and Chrome 137 or newer. Stagehand v4 moved its runtime into a browser extension. That extension must be available to the browser. When the browser runs in a separate machine or container, install the extension there first; a CDP connection cannot make files on the n8n host available to Chromium. See the [Home Assistant OS VNC Web Browser setup](docs/home-assistant-vnc-web-browser.md) for one common configuration. The Playwright node continues to connect directly with Playwright's `connectOverCDP` API and does not need the Stagehand extension.
 
-Connect a Chat Model node to Stagehand's **Model** input. Configure **Maximum Output Tokens** under Advanced Options if needed; it defaults to 4096. Stagehand supports **Act**, **Extract**, and **Observe**. Extract also needs an output schema.
+Connect a Chat Model node to Stagehand's **Model** input. Configure **Maximum Output Tokens** under Advanced Options if needed; it defaults to 4096. Stagehand supports **Act**, **Extract**, **Observe**, and **Run Script**. Extract also needs an output schema.
+
+**Run Script executes trusted JavaScript with the same process privileges as n8n.** Its worker timeout does not isolate scripts from environment variables, files, network access, or credentials available to n8n. Only use it with scripts from fully trusted workflow authors. See the [Run Script guide](docs/run-script.md) for its browser API, timeout behavior, and failure modes.
 
 ## Manual integration check: OpenRouter and a remote browser
 

@@ -12,6 +12,7 @@ import type { ClientLLM } from '@browserbasehq/stagehand' with { 'resolution-mod
 import { z, ZodTypeAny } from 'zod-v4';
 import jsonToZod from 'json-to-zod';
 import jsonSchemaToZod from 'json-schema-to-zod';
+import { runScriptInWorker } from './run-script-worker';
 
 type Field = {
 	fieldName: string;
@@ -189,6 +190,12 @@ export class Stagehand implements INodeType {
 						description: 'Observe the page and plan an action',
 						action: 'Observe the page',
 					},
+					{
+						name: 'Run Script',
+						value: 'runScript',
+						description: 'Run trusted JavaScript with n8n process privileges',
+						action: 'Run a trusted script on the page',
+					},
 				],
 				default: 'act',
 			},
@@ -208,6 +215,27 @@ export class Stagehand implements INodeType {
 				default: '',
 				description: 'Instruction for the Stagehand to perform',
 				required: true,
+				displayOptions: { hide: { operation: ['runScript'] } },
+			},
+			{
+				displayName: 'Script',
+				name: 'script',
+				type: 'string',
+				typeOptions: { editor: 'jsEditor', rows: 12 },
+				default: 'return await page.title();',
+				description:
+					'Trusted JavaScript with the same n8n process privileges; not isolated from host APIs',
+				required: true,
+				displayOptions: { show: { operation: ['runScript'] } },
+			},
+			{
+				displayName: 'Script Timeout (Ms)',
+				name: 'timeoutMs',
+				type: 'number',
+				default: 30000,
+				typeOptions: { minValue: 100, maxValue: 600000 },
+				description: 'Wall-clock deadline for the script, from 100 ms to 10 minutes',
+				displayOptions: { show: { operation: ['runScript'] } },
 			},
 			{
 				displayName: 'Schema Source',
@@ -529,6 +557,27 @@ export class Stagehand implements INodeType {
 						break;
 					}
 
+					case 'runScript': {
+						const source = this.getNodeParameter('script', i, '') as string;
+						const timeoutMs = this.getNodeParameter('timeoutMs', i, 30000) as number;
+						if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 600000) {
+							throw new UserError('Script Timeout must be between 100 and 600000 milliseconds');
+						}
+						const result = await runScriptInWorker({
+							source,
+							timeoutMs,
+							signal: this.getExecutionCancelSignal(),
+							page,
+							stagehand,
+							jsonSchemaToZod: jsonSchemaToZod as (schema: never) => string,
+							z,
+						});
+						results.push({
+							json: { operation, result: result as never, ...(logMessages ? { messages } : {}) },
+						});
+						break;
+					}
+
 					default: {
 						throw new UserError(`Unsupported operation: ${operation}`);
 					}
@@ -544,8 +593,13 @@ export class Stagehand implements INodeType {
 					},
 				});
 			} finally {
-				if (stagehand) await stagehand.close();
-				await browser.disconnect();
+				try {
+					// For Run Script, disconnect applies Stagehand's bounded cleanup path in
+					// case a brokered browser operation outlives the worker deadline.
+					if (stagehand && operation !== 'runScript') await stagehand.close();
+				} finally {
+					await browser.disconnect();
+				}
 			}
 		}
 
