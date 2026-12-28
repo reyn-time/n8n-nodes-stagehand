@@ -36,6 +36,8 @@ npm pack --dry-run
 
 Tests use mocked Stagehand and Chat Model implementations; they do not make paid model requests.
 
+See [the release guide](docs/releasing.md) for publishing a package version to npm.
+
 ## License
 
 MIT. See [LICENSE.md](LICENSE.md).
