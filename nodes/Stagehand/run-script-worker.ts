@@ -5,7 +5,7 @@ type RpcResponse = { id: number; value?: unknown; error?: string };
 
 const workerSource = String.raw`
 const { parentPort, workerData } = require('node:worker_threads');
-const { z } = require('zod-v4');
+const { z } = require(workerData.zodModulePath);
 const pending = new Map();
 let nextId = 0;
 parentPort.on('message', ({ id, value, error }) => {
@@ -65,7 +65,11 @@ export async function runScriptInWorker(options: {
 	return await new Promise((resolve, reject) => {
 		const worker = new Worker(workerSource, {
 			eval: true,
-			workerData: { source, input: toJsonValue(input) },
+			workerData: {
+				source,
+				input: toJsonValue(input),
+				zodModulePath: require.resolve('zod-v4'),
+			},
 		});
 		const inFlightBrokerCalls = new Set<Promise<void>>();
 		let settled = false;
