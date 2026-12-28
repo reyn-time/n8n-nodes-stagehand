@@ -5,6 +5,7 @@ type RpcResponse = { id: number; value?: unknown; error?: string };
 
 const workerSource = String.raw`
 const { parentPort, workerData } = require('node:worker_threads');
+const { z } = require('zod-v4');
 const pending = new Map();
 let nextId = 0;
 parentPort.on('message', ({ id, value, error }) => {
@@ -22,13 +23,16 @@ function rpc(method, ...args) {
 }
 const locator = (selector) => new Proxy({}, { get: (_, method) => (...args) => rpc('page.locator', selector, String(method), ...args) });
 const page = new Proxy({}, { get: (_, method) => method === 'locator' ? locator : (...args) => rpc('page.' + String(method), ...args) });
-const stagehand = new Proxy({}, { get: (_, method) => (...args) => rpc('stagehand.' + String(method), ...args) });
+const stagehand = new Proxy({}, { get: (_, method) => (...args) => {
+  if (method === 'extract') args[1] = z.toJSONSchema(args[1]);
+  return rpc('stagehand.' + String(method), ...args);
+} });
 const logger = new Proxy({}, { get: (_, level) => (...args) => rpc('logger.' + String(level), ...args) });
 (async () => {
   try {
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-    const script = new AsyncFunction('page', 'stagehand', 'input', 'logger', workerData.source);
-    const result = await script(page, stagehand, workerData.input, logger);
+    const script = new AsyncFunction('page', 'stagehand', 'input', 'logger', 'z', workerData.source);
+    const result = await script(page, stagehand, workerData.input, logger, z);
     const serialized = result === undefined ? 'null' : JSON.stringify(result);
     if (serialized === undefined) throw new Error('Run Script result is not JSON serializable');
     parentPort.postMessage({ type: 'result', serialized });

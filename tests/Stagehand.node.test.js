@@ -6,6 +6,10 @@ const { instances, stagehandCreate, browserConnect, browserDisconnect } = vi.hoi
 	const instances = [];
 	const browserDisconnect = vi.fn();
 	const page = {
+		locator: vi.fn(() => ({
+			click: vi.fn(async () => undefined),
+			innerText: vi.fn(async () => 'Example title'),
+		})),
 		goto: vi.fn(async (url) => ({
 			url: () => url,
 			status: () => 200,
@@ -252,6 +256,34 @@ describe('Stagehand connected Chat Model', () => {
 		});
 		expect(instances[0].close).toHaveBeenCalledOnce();
 		expect(browserDisconnect).toHaveBeenCalledOnce();
+	});
+
+	it('runs locators, AI actions, and Zod structured extraction sequentially in one script session', async () => {
+		const connected = chatModel({ instruction: 'clicked', title: 'Example title' });
+		const result = await Stagehand.prototype.execute.call(
+			executionContext('runScript', connected.model, {
+				script: `
+					const heading = await page.locator('h1').innerText();
+					const action = await stagehand.act('click the first link');
+					const details = await stagehand.extract(
+						'extract the title',
+						z.object({ title: z.string(), score: z.number().int().optional() }),
+					);
+					return { heading, action, details };
+				`,
+			}),
+		);
+
+		expect(result[0][0].error?.message).toBeUndefined();
+		expect(result[0][0].json.result).toEqual({
+			heading: 'Example title',
+			action: { instruction: 'clicked' },
+			details: { instruction: 'clicked', title: 'Example title' },
+		});
+		expect(stagehandCreate).toHaveBeenCalledOnce();
+		expect(connected.structuredInvoke).toHaveBeenCalledTimes(2);
+		expect(connected.withStructuredOutput).toHaveBeenCalledTimes(2);
+		expect(instances[0].close).toHaveBeenCalledOnce();
 	});
 
 	it('returns an informative script error and closes Stagehand and the CDP connection', async () => {

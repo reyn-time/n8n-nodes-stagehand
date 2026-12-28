@@ -8,7 +8,7 @@ Run Script is for fully trusted workflow authors. The worker is a lifecycle and 
 
 ## Inputs
 
-- **Script**: JavaScript with top-level `await` and `return`. The script receives `page`, `stagehand`, the current item's JSON as `input`, and `logger` with `log`, `info`, `warn`, `error`, and `debug` methods. Multiple browser and Stagehand calls can run in one script against the same page and Stagehand instance.
+- **Script**: JavaScript with top-level `await` and `return`. The script receives `page`, `stagehand`, the current item's JSON as `input`, `logger` with `log`, `info`, `warn`, `error`, and `debug` methods, and Zod v4 as `z`. Multiple browser and Stagehand calls can run in one script against the same page and Stagehand instance.
 - **Script Timeout (ms)**: wall-clock deadline from 100 to 600000 ms; defaults to 30000 ms.
 
 ## Browser API
@@ -19,7 +19,7 @@ The broker keeps the live page and Stagehand instance in the parent n8n executio
 
 `page.locator(selector)` supports `click(options?)`, `hover(options?)`, `fill(value, options?)`, `count()`, `isChecked()`, `inputValue()`, `isVisible()`, `innerText()`, `innerHtml()`, `textContent()`, `type(value, options?)`, and `selectOption(value, options?)`. These return the Stagehand Locator result: action methods return `undefined`, `count()` returns a number, `isChecked()` and `isVisible()` return booleans, text/value methods return strings (or `null` for `textContent()`), and `selectOption()` returns a string array.
 
-`stagehand` supports `act(instruction)`, `observe(instruction?)`, and `extract(instruction, jsonSchema)`. `act()` returns Stagehand's `{ data, metadata }` result, where `data` contains `success`, `message`, `actionDescription`, and `actions`. `observe()` returns `{ data, metadata }`, where `data` is an array of observed actions with `selector`, `description`, and optional method and arguments. `extract()` takes a JSON Schema object and returns only Stagehand's extracted `.data` value.
+`stagehand` supports `act(instruction)`, `observe(instruction?)`, and `extract(instruction, schema)`. `act()` returns Stagehand's `{ data, metadata }` result, where `data` contains `success`, `message`, `actionDescription`, and `actions`. `observe()` returns `{ data, metadata }`, where `data` is an array of observed actions with `selector`, `description`, and optional method and arguments. `extract()` takes a Zod v4 schema built with `z` and returns only Stagehand's extracted `.data` value. The schema is converted to JSON Schema for the worker broker, then rebuilt for Stagehand in the owning node process.
 
 `logger` calls are included in the node's `messages` output when **Log Messages** is enabled. The item data is transferred to the script as structured worker data; it is not inserted into the script source.
 
@@ -27,9 +27,13 @@ Example:
 
 ```js
 await page.goto('https://example.com');
-const title = await page.title();
+const heading = await page.locator('h1').innerText();
 await stagehand.act('click the first link');
-return { title, currentUrl: await page.url() };
+const details = await stagehand.extract(
+  'extract the page title and whether it has a heading',
+  z.object({ title: z.string(), hasHeading: z.boolean() }),
+);
+return { heading, currentUrl: await page.url(), details };
 ```
 
 The final result and broker responses must be JSON serializable. An `undefined` script result becomes `null`. Cyclic values, `BigInt`, and other values JSON cannot encode produce an operation error.
