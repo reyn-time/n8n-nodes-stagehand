@@ -466,6 +466,9 @@ export class Stagehand implements INodeType {
 			const messages: IDataObject[] = [];
 			const browser = await localBrowser.connect({ cdpUrl });
 			let stagehand: Awaited<ReturnType<typeof StagehandCore.create>> | undefined;
+			let result: IDataObject | undefined;
+			let operationError: Error | undefined;
+			const cleanupErrors: Error[] = [];
 
 			try {
 				stagehand = await StagehandCore.create({
@@ -488,13 +491,11 @@ export class Stagehand implements INodeType {
 					case 'act': {
 						const instruction = this.getNodeParameter('instruction', i, '') as string;
 
-						results.push({
-							json: {
-								operation,
-								result: await stagehand.act(instruction, { page }),
-								...(logMessages ? { messages } : {}),
-							},
-						});
+						result = {
+							operation,
+							result: await stagehand.act(instruction, { page }),
+							...(logMessages ? { messages } : {}),
+						};
 						break;
 					}
 
@@ -533,27 +534,23 @@ export class Stagehand implements INodeType {
 							}
 						}
 
-						results.push({
-							json: {
-								operation,
-								result: (await stagehand.extract(instruction, schema as never, { page }))
-									.data as IDataObject,
-								...(logMessages ? { messages } : {}),
-							},
-						});
+						result = {
+							operation,
+							result: (await stagehand.extract(instruction, schema as never, { page }))
+								.data as IDataObject,
+							...(logMessages ? { messages } : {}),
+						};
 						break;
 					}
 
 					case 'observe': {
 						const instruction = this.getNodeParameter('instruction', i, '') as string;
 
-						results.push({
-							json: {
-								operation,
-								result: await stagehand.observe(instruction, { page }),
-								...(logMessages ? { messages } : {}),
-							},
-						});
+						result = {
+							operation,
+							result: await stagehand.observe(instruction, { page }),
+							...(logMessages ? { messages } : {}),
+						};
 						break;
 					}
 
@@ -563,7 +560,7 @@ export class Stagehand implements INodeType {
 						if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 600000) {
 							throw new UserError('Script Timeout must be between 100 and 600000 milliseconds');
 						}
-						const result = await runScriptInWorker({
+						const scriptResult = await runScriptInWorker({
 							source,
 							timeoutMs,
 							signal: this.getExecutionCancelSignal(),
@@ -581,9 +578,11 @@ export class Stagehand implements INodeType {
 							jsonSchemaToZod: jsonSchemaToZod as (schema: never) => string,
 							z,
 						});
-						results.push({
-							json: { operation, result: result as never, ...(logMessages ? { messages } : {}) },
-						});
+						result = {
+							operation,
+							result: scriptResult as never,
+							...(logMessages ? { messages } : {}),
+						};
 						break;
 					}
 
@@ -592,21 +591,37 @@ export class Stagehand implements INodeType {
 					}
 				}
 			} catch (error) {
-				results.push({
-					error: new NodeOperationError(this.getNode(), error as Error, {
-						message: `Error executing Stagehand operation: ${error.message}`,
-					}),
-					json: {
-						operation,
-						...(logMessages ? { messages } : {}),
-					},
-				});
+				operationError = error instanceof Error ? error : new Error(String(error));
 			} finally {
-				try {
-					if (stagehand) await stagehand.close();
-				} finally {
-					await browser.disconnect();
+				if (stagehand) {
+					try {
+						await stagehand.close();
+					} catch (error) {
+						cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+					}
 				}
+				try {
+					await browser.disconnect();
+				} catch (error) {
+					cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+				}
+			}
+
+			if (operationError || cleanupErrors.length) {
+				const errorMessage = [
+					operationError?.message,
+					...cleanupErrors.map((error) => `Cleanup failed: ${error.message}`),
+				]
+					.filter(Boolean)
+					.join('; ');
+				results.push({
+					error: new NodeOperationError(this.getNode(), operationError ?? cleanupErrors[0], {
+						message: `Error executing Stagehand operation: ${errorMessage}`,
+					}),
+					json: { operation, ...(logMessages ? { messages } : {}) },
+				});
+			} else {
+				results.push({ json: result ?? { operation, ...(logMessages ? { messages } : {}) } });
 			}
 		}
 

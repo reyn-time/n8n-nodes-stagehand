@@ -2,8 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AIMessage } from '@langchain/core/messages';
 import { z } from 'zod-v4';
 
-const { instances, stagehandCreate, browserConnect, browserDisconnect } = vi.hoisted(() => {
+const { instances, stagehandCreate, browserConnect, browserDisconnect, state } = vi.hoisted(() => {
 	const instances = [];
+	const state = { stagehandCloseError: undefined };
 	const browserDisconnect = vi.fn();
 	const page = {
 		locator: vi.fn(() => ({
@@ -24,7 +25,9 @@ const { instances, stagehandCreate, browserConnect, browserDisconnect } = vi.hoi
 	};
 	const browserConnect = vi.fn(async () => browser);
 	const stagehandCreate = vi.fn(async (options) => {
-		const close = vi.fn();
+		const close = vi.fn(async () => {
+			if (state.stagehandCloseError) throw state.stagehandCloseError;
+		});
 		instances.push({ options, close });
 		const generateStructured = async (name, schema, text) => {
 			const output = await options.model.generate({
@@ -70,7 +73,7 @@ const { instances, stagehandCreate, browserConnect, browserDisconnect } = vi.hoi
 			close,
 		};
 	});
-	return { instances, stagehandCreate, browserConnect, browserDisconnect };
+	return { instances, stagehandCreate, browserConnect, browserDisconnect, state };
 });
 
 vi.mock('@browserbasehq/stagehand', () => ({
@@ -115,7 +118,7 @@ function executionContext(operation, model, options = {}) {
 		getInputConnectionData: async () => model,
 		getNodeParameter: (name, _index, fallback) => parameters[name] ?? fallback,
 		getNode: () => ({ name: 'Stagehand' }),
-		getExecutionCancelSignal: () => undefined,
+		getExecutionCancelSignal: () => options.signal,
 	};
 }
 
@@ -125,6 +128,7 @@ describe('Stagehand connected Chat Model', () => {
 		stagehandCreate.mockClear();
 		browserConnect.mockClear();
 		browserDisconnect.mockClear();
+		state.stagehandCloseError = undefined;
 	});
 
 	it('uses the connected model for Act and reports logs without exposing credentials', async () => {
@@ -299,6 +303,19 @@ describe('Stagehand connected Chat Model', () => {
 		expect(browserDisconnect).toHaveBeenCalledOnce();
 	});
 
+	it('returns a broker error and closes Stagehand and the CDP connection', async () => {
+		const connected = chatModel({});
+		const result = await Stagehand.prototype.execute.call(
+			executionContext('runScript', connected.model, {
+				script: 'await page.notARealMethod()',
+			}),
+		);
+
+		expect(result[0][0].error.message).toContain('Unsupported page method: notARealMethod');
+		expect(instances[0].close).toHaveBeenCalledOnce();
+		expect(browserDisconnect).toHaveBeenCalledOnce();
+	});
+
 	it('times out a non-yielding script and releases the browser session', async () => {
 		const connected = chatModel({});
 		const result = await Stagehand.prototype.execute.call(
@@ -309,6 +326,56 @@ describe('Stagehand connected Chat Model', () => {
 		);
 
 		expect(result[0][0].error.message).toContain('timed out after 100 ms');
+		expect(instances[0].close).toHaveBeenCalledOnce();
+		expect(browserDisconnect).toHaveBeenCalledOnce();
+	});
+
+	it('releases the browser session when Run Script is cancelled', async () => {
+		const controller = new AbortController();
+		controller.abort();
+		const connected = chatModel({});
+		const result = await Stagehand.prototype.execute.call(
+			executionContext('runScript', connected.model, {
+				script: 'return 1',
+				signal: controller.signal,
+			}),
+		);
+
+		expect(result[0][0].error.message).toContain('cancelled');
+		expect(instances[0].close).toHaveBeenCalledOnce();
+		expect(browserDisconnect).toHaveBeenCalledOnce();
+	});
+
+	it('returns a cleanup error after a successful operation and still disconnects CDP', async () => {
+		state.stagehandCloseError = new Error('Stagehand close failed');
+		const connected = chatModel({ instruction: 'click continue' });
+		const result = await Stagehand.prototype.execute.call(executionContext('act', connected.model));
+
+		expect(result[0][0].error.message).toContain('Stagehand close failed');
+		expect(instances[0].close).toHaveBeenCalledOnce();
+		expect(browserDisconnect).toHaveBeenCalledOnce();
+	});
+
+	it('preserves the operation error when Stagehand close also fails', async () => {
+		state.stagehandCloseError = new Error('Stagehand close failed');
+		const connected = chatModel({});
+		const result = await Stagehand.prototype.execute.call(
+			executionContext('runScript', connected.model, {
+				script: "throw new Error('script exploded')",
+			}),
+		);
+
+		expect(result[0][0].error.message).toContain('script exploded');
+		expect(result[0][0].error.message).toContain('Stagehand close failed');
+		expect(browserDisconnect).toHaveBeenCalledOnce();
+	});
+
+	it('returns a CDP disconnect error after Stagehand has closed', async () => {
+		browserDisconnect.mockRejectedValueOnce(new Error('CDP disconnect failed'));
+		const connected = chatModel({ instruction: 'click continue' });
+		const result = await Stagehand.prototype.execute.call(executionContext('act', connected.model));
+
+		expect(result[0][0].error.message).toContain('CDP disconnect failed');
 		expect(instances[0].close).toHaveBeenCalledOnce();
 		expect(browserDisconnect).toHaveBeenCalledOnce();
 	});
