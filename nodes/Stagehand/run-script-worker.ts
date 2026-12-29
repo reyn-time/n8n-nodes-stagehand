@@ -3,6 +3,8 @@ import { Worker } from 'node:worker_threads';
 type RpcRequest = { id: number; method: string; args: unknown[] };
 type RpcResponse = { id: number; value?: unknown; error?: string };
 
+const BROKER_CLEANUP_GRACE_MS = 10000;
+
 const workerSource = String.raw`
 const { parentPort, workerData } = require('node:worker_threads');
 const { z } = require(workerData.zodModulePath);
@@ -78,19 +80,33 @@ export async function runScriptInWorker(options: {
 			settled = true;
 			clearTimeout(timer);
 			signal?.removeEventListener('abort', onAbort);
-			void worker.terminate();
-			if (error && inFlightBrokerCalls.size) {
-				const drain = Promise.allSettled([...inFlightBrokerCalls]);
-				let graceTimer: ReturnType<typeof setTimeout>;
-				const gracePeriod = new Promise<void>((done) => {
-					graceTimer = setTimeout(done, 10000);
-				});
-				void Promise.race([drain, gracePeriod]).then(() => {
-					clearTimeout(graceTimer);
-					reject(error);
-				});
-			} else if (error) reject(error);
-			else resolve(value);
+			void (async () => {
+				let terminationError: Error | undefined;
+				try {
+					await worker.terminate();
+				} catch (error) {
+					terminationError = error instanceof Error ? error : new Error(String(error));
+				}
+
+				if (error && inFlightBrokerCalls.size) {
+					const drain = Promise.allSettled([...inFlightBrokerCalls]);
+					let graceTimer: ReturnType<typeof setTimeout> | undefined;
+					const gracePeriod = new Promise<void>((done) => {
+						graceTimer = setTimeout(done, BROKER_CLEANUP_GRACE_MS);
+					});
+					await Promise.race([drain, gracePeriod]);
+					if (graceTimer) clearTimeout(graceTimer);
+				}
+
+				if (terminationError) {
+					const message = error
+						? `${error.message}; worker termination failed: ${terminationError.message}`
+						: `Run Script worker termination failed: ${terminationError.message}`;
+					const cause = error ?? terminationError;
+					reject(new Error(message, { cause }));
+				} else if (error) reject(error);
+				else resolve(value);
+			})();
 		};
 		const onAbort = () => finish(new Error('Run Script was cancelled'));
 		const timer = setTimeout(

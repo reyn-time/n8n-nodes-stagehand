@@ -30,8 +30,8 @@ await page.goto('https://example.com');
 const heading = await page.locator('h1').innerText();
 await stagehand.act('click the first link');
 const details = await stagehand.extract(
-  'extract the page title and whether it has a heading',
-  z.object({ title: z.string(), hasHeading: z.boolean() }),
+	'extract the page title and whether it has a heading',
+	z.object({ title: z.string(), hasHeading: z.boolean() }),
 );
 return { heading, currentUrl: await page.url(), details };
 ```
@@ -40,6 +40,6 @@ The final result and broker responses must be JSON serializable. An `undefined` 
 
 ## Timeouts and failures
 
-Script exceptions, worker errors, invalid results, timeout, and n8n execution cancellation fail the operation. The node terminates the script worker and ignores later worker messages. On timeout or cancellation, already brokered calls may finish during a cleanup grace period of up to 10 seconds before the owning Stagehand node disconnects. They may still change the page after the script has failed. The node does not close the persistent remote browser when the worker ends; its normal Stagehand and CDP cleanup remains responsible for dropping the connection.
+Script exceptions, worker errors, invalid results, timeout, and n8n execution cancellation fail the operation. On every terminal outcome, the node waits for worker termination before returning from the worker runner. After an error, timeout, or cancellation, it stops accepting broker requests and ignores later worker messages. Broker calls already in flight are allowed to finish for up to 10 seconds; if they remain pending after that grace period, the worker runner stops waiting for them and proceeds to Stagehand and CDP cleanup. An abandoned browser call can still finish later and change the page.
 
-The node closes the Stagehand instance and detaches its CDP connection after the script completes. It does not close the persistent remote browser. Terminating the worker does not roll back browser actions already sent through the broker. A call already in flight can finish and change the page after the script has timed out or been cancelled. Use a browser session where those side effects are acceptable.
+Stagehand close and CDP disconnect are both attempted after the worker runner finishes. The Stagehand browser handle's disconnect may wait up to 10 seconds for Stagehand close before dropping the CDP connection; if Stagehand close is still pending when the connection disconnects, the node reports that cleanup failure. Disconnect does not close the persistent remote browser. Terminating the worker does not roll back browser actions already sent through the broker. A call already in flight can finish and change the page after the script has timed out or been cancelled. Use a browser session where those side effects are acceptable.

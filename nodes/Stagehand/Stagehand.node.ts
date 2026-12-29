@@ -593,17 +593,35 @@ export class Stagehand implements INodeType {
 			} catch (error) {
 				operationError = error instanceof Error ? error : new Error(String(error));
 			} finally {
-				if (stagehand) {
-					try {
-						await stagehand.close();
-					} catch (error) {
-						cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
-					}
+				let stagehandCloseSettled = !stagehand;
+				let stagehandClose: Promise<void> | undefined;
+				try {
+					stagehandClose = stagehand?.close();
+				} catch (error) {
+					stagehandCloseSettled = true;
+					cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
 				}
+				if (stagehandClose) {
+					void stagehandClose.then(
+						() => {
+							stagehandCloseSettled = true;
+						},
+						(error) => {
+							cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+							stagehandCloseSettled = true;
+						},
+					);
+				}
+
 				try {
 					await browser.disconnect();
 				} catch (error) {
 					cleanupErrors.push(error instanceof Error ? error : new Error(String(error)));
+				}
+				if (stagehandClose && !stagehandCloseSettled) {
+					cleanupErrors.push(
+						new Error('Stagehand close did not finish before the CDP connection disconnected'),
+					);
 				}
 			}
 
