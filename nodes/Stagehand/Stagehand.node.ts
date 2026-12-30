@@ -632,11 +632,18 @@ export class Stagehand implements INodeType {
 				]
 					.filter(Boolean)
 					.join('; ');
+				const nodeError = new NodeOperationError(
+					this.getNode(),
+					operationError ?? cleanupErrors[0],
+					{ message: `Error executing Stagehand operation: ${errorMessage}` },
+				);
+				if (!this.continueOnFail()) throw nodeError;
 				results.push({
-					error: new NodeOperationError(this.getNode(), operationError ?? cleanupErrors[0], {
-						message: `Error executing Stagehand operation: ${errorMessage}`,
-					}),
-					json: { operation, ...(logMessages ? { messages } : {}) },
+					json: {
+						operation,
+						error: nodeError.message,
+						...(logMessages ? { messages } : {}),
+					},
 				});
 			} else {
 				results.push({ json: result ?? { operation, ...(logMessages ? { messages } : {}) } });
